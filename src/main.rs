@@ -12,8 +12,8 @@ const SAVE_FILE: &str = "players.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct PlayerSave {
-    nights_beaten: Vec<u8>,          // e.g., [1, 2, 3, 4, 5, 6]
-    custom_nights_beaten: Vec<String>, // e.g., ["4/20 Mode", "Ladies Night"]
+    nights_beaten: Vec<u8>,
+    custom_nights_beaten: Vec<String>,
 }
 
 type Db = Arc<Mutex<HashMap<String, PlayerSave>>>;
@@ -87,6 +87,7 @@ async fn main() {
         .route("/api/player/{name}", get(get_player))
         .route("/api/beat-night", post(beat_night))
         .route("/api/beat-custom", post(beat_custom))
+        .nest_service("/assets", ServeDir::new("assets"))
         .fallback_service(ServeDir::new("static"))
         .with_state(db);
 

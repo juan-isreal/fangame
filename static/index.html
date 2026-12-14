@@ -6,14 +6,14 @@
   <style>
     * { box-sizing: border-box; font-family: "Courier New", monospace; user-select: none; }
     body { margin: 0; background: #070709; color: #e4e4e7; display: flex; flex-direction: column; align-items: center; }
-    #topbar { width: 960px; display: flex; justify-content: space-between; padding: 10px 0; align-items: center; }
+    #topbar { width: 960px; display: flex; justify-content: space-between; padding: 10px 0; align-items: center; gap: 8px; flex-wrap: wrap; }
     input, select, button { background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; padding: 6px 10px; cursor: pointer; }
     button:hover { background: #27272a; }
     button.active { border-color: #eab308; color: #fef08a; }
     canvas { border: 2px solid #27272a; background: #000; display: block; cursor: crosshair; }
-    #controls { width: 960px; display: flex; justify-content: space-between; margin-top: 8px; gap: 8px; }
-    .panel { display: flex; gap: 6px; }
-    #keyhint { width: 960px; margin-top: 6px; font-size: 12px; color: #71717a; display: flex; justify-content: space-between; }
+    #controls { width: 960px; display: flex; justify-content: space-between; margin-top: 8px; gap: 8px; flex-wrap: wrap; }
+    .panel { display: flex; gap: 6px; flex-wrap: wrap; }
+    #keyhint { width: 960px; margin-top: 6px; font-size: 12px; color: #71717a; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
   </style>
 </head>
 <body>
@@ -21,9 +21,10 @@
     <div>
       Player: <input id="playerName" value="Guard1" />
       <button onclick="loadSave()">Load Save</button>
-      <span id="saveStatus" style="margin-left:10px;color:#a1a1aa;"></span>
+      <span id="saveStatus" style="margin-left:8px;color:#a1a1aa;"></span>
     </div>
     <div>
+      <span id="assetStatus" style="margin-right:10px;color:#71717a;">Assets: 0/0</span>
       <select id="modeSelect">
         <option value="night:1">Night 1</option>
         <option value="night:2">Night 2</option>
@@ -33,7 +34,7 @@
         <option value="custom:4/20 Mode">Custom: 4/20 Mode</option>
         <option value="custom:Double Trouble">Custom: Double Trouble</option>
       </select>
-      <button onclick="startNight()">Start Shift</button>
+      <button id="btnStart" onclick="startNight()">Start Shift</button>
     </div>
   </div>
 
@@ -67,7 +68,7 @@
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 
-const WORLD_WIDTH = 1440; // Wider than 960px viewport so player pans left/right
+const WORLD_WIDTH = 1440;
 const MAX_PAN = WORLD_WIDTH - canvas.width;
 
 const NIGHT_AI = {
@@ -91,6 +92,103 @@ const CAM_KEYS = {
   Digit5: "4A",
 };
 
+const AssetBank = {
+  images: new Map(),
+  sounds: new Map(),
+  paths: [],
+  loadedCount: 0,
+  ready: false,
+
+  normalizeManifest(data) {
+    if (Array.isArray(data)) return data;
+    if (data && typeof data === "object") {
+      for (const key of ["files", "assets", "paths", "items"]) {
+        if (Array.isArray(data[key])) return data[key];
+      }
+      return Object.values(data).filter((v) => typeof v === "string");
+    }
+    return [];
+  },
+
+  async init(onProgress) {
+    try {
+      const res = await fetch("/assets/manifest.json");
+      const raw = await res.json();
+      this.paths = this.normalizeManifest(raw).filter((p) => !String(p).endsWith("manifest.json"));
+    } catch (_) {
+      this.paths = [];
+    }
+
+    const batchSize = 24;
+    for (let i = 0; i < this.paths.length; i += batchSize) {
+      const batch = this.paths.slice(i, i + batchSize);
+      await Promise.all(batch.map((relPath) => this.loadOne(relPath)));
+      this.loadedCount = Math.min(this.paths.length, i + batch.length);
+      if (onProgress) onProgress(this.loadedCount, this.paths.length);
+    }
+    this.ready = true;
+  },
+
+  loadOne(relPath) {
+    const clean = String(relPath).replace(/^\/?assets\//, "").replace(/^\.\//, "");
+    const stem = clean.replace(/\.[^/.]+$/, "").toLowerCase();
+    const ext = clean.split(".").pop().toLowerCase();
+    const url = `/assets/${clean}`;
+
+    if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => { this.images.set(stem, img); resolve(); };
+        img.onerror = () => resolve();
+        img.src = url;
+      });
+    }
+
+    if (["wav", "mp3", "ogg"].includes(ext)) {
+      return new Promise((resolve) => {
+        const audio = new Audio();
+        audio.preload = "auto";
+        audio.oncanplaythrough = () => { this.sounds.set(stem, audio); resolve(); };
+        audio.onerror = () => resolve();
+        audio.src = url;
+      });
+    }
+
+    return Promise.resolve();
+  },
+
+  findImage(keyword) {
+    const key = keyword.toLowerCase();
+    if (this.images.has(key)) return this.images.get(key);
+    for (const [k, img] of this.images.entries()) {
+      if (k.includes(key)) return img;
+    }
+    return null;
+  },
+
+  findSequence(prefix) {
+    const p = prefix.toLowerCase();
+    const matches = [];
+    for (const [k, img] of this.images.entries()) {
+      if (k.includes(p)) matches.push([k, img]);
+    }
+    matches.sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+    return matches.map(([, img]) => img);
+  },
+
+  playSound(keyword, volume = 0.65) {
+    const key = keyword.toLowerCase();
+    for (const [k, baseAudio] of this.sounds.entries()) {
+      if (k === key || k.includes(key)) {
+        const clip = baseAudio.cloneNode();
+        clip.volume = volume;
+        clip.play().catch(() => {});
+        return;
+      }
+    }
+  }
+};
+
 let mouseX = canvas.width / 2;
 let mouseInside = false;
 let keysDown = {};
@@ -103,18 +201,19 @@ let state = {
   power: 100.0,
   leftDoor: false,
   rightDoor: false,
-  leftDoorAnim: 0,   // 0 = open, 1 = fully closed
+  leftDoorAnim: 0,
   rightDoorAnim: 0,
   leftLight: false,
   rightLight: false,
   camOpen: false,
   currentCam: "1A",
-  panX: MAX_PAN / 2, // Start centered at desk
+  panX: MAX_PAN / 2,
   fanAngle: 0,
   ai: { bonnie: 3, chica: 2, foxy: 1, freddy: 0 },
   pos: { bonnie: "1A", chica: "1A", foxy: "1C", freddy: "1A" },
   moveTimer: 0,
   jumpscare: null,
+  jumpscareTimer: 0,
 };
 
 canvas.addEventListener("mousemove", (e) => {
@@ -176,25 +275,30 @@ function startNight() {
     pos: { bonnie: "1A", chica: "1A", foxy: "1C", freddy: "1A" },
     moveTimer: 0,
     jumpscare: null,
+    jumpscareTimer: 0,
   };
+  AssetBank.playSound("start", 0.5);
 }
 
 function toggleDoor(side) {
   if (!state.running || state.power <= 0) return;
   if (side === "left") state.leftDoor = !state.leftDoor;
   if (side === "right") state.rightDoor = !state.rightDoor;
+  AssetBank.playSound("door", 0.65);
 }
 
 function toggleLight(side) {
   if (!state.running || state.power <= 0 || state.camOpen) return;
   if (side === "left") { state.leftLight = !state.leftLight; state.rightLight = false; }
   if (side === "right") { state.rightLight = !state.rightLight; state.leftLight = false; }
+  AssetBank.playSound("light", 0.55);
 }
 
 function toggleCam() {
   if (!state.running || state.power <= 0) return;
   state.camOpen = !state.camOpen;
   if (state.camOpen) { state.leftLight = false; state.rightLight = false; }
+  AssetBank.playSound("cam", 0.55);
 }
 
 function switchCam(cam) {
@@ -203,6 +307,7 @@ function switchCam(cam) {
     state.leftLight = false;
     state.rightLight = false;
     state.currentCam = cam;
+    AssetBank.playSound("cam", 0.5);
   }
 }
 
@@ -260,22 +365,24 @@ function rollMovement() {
 
 function triggerJumpscare(who) {
   state.running = false;
+  state.camOpen = false;
   state.jumpscare = who;
+  state.jumpscareTimer = 0;
+  AssetBank.playSound(`jumpscare_${who.toLowerCase()}`, 0.9) || AssetBank.playSound("jumpscare", 0.9);
+  AssetBank.playSound("jumpscare", 0.9);
 }
 
 function updatePan(dt) {
   if (state.camOpen) return;
   const edgeZone = 180;
-  const maxSpeed = 760; // px/sec
+  const maxSpeed = 760;
   let velocity = 0;
 
   if (mouseInside) {
     if (mouseX < edgeZone) {
-      const factor = (edgeZone - mouseX) / edgeZone;
-      velocity -= maxSpeed * factor;
+      velocity -= maxSpeed * ((edgeZone - mouseX) / edgeZone);
     } else if (mouseX > canvas.width - edgeZone) {
-      const factor = (mouseX - (canvas.width - edgeZone)) / edgeZone;
-      velocity += maxSpeed * factor;
+      velocity += maxSpeed * ((mouseX - (canvas.width - edgeZone)) / edgeZone);
     }
   }
 
@@ -290,18 +397,22 @@ function loop(ts) {
   const dt = Math.min(0.1, (ts - lastTs) / 1000);
   lastTs = ts;
 
+  if (state.jumpscare) {
+    state.jumpscareTimer += dt;
+  }
+
   if (state.running) {
     state.timeSec += dt;
     state.fanAngle += dt * 18;
     updatePan(dt);
 
-    // Smooth door slam/open animation
     const doorSpeed = 6.5;
     state.leftDoorAnim += ((state.leftDoor ? 1 : 0) - state.leftDoorAnim) * Math.min(1, dt * doorSpeed);
     state.rightDoorAnim += ((state.rightDoor ? 1 : 0) - state.rightDoorAnim) * Math.min(1, dt * doorSpeed);
 
     if (state.timeSec >= 360) {
       state.running = false;
+      AssetBank.playSound("win", 0.75);
       recordWin();
     }
 
@@ -333,15 +444,13 @@ function updateButtonHighlights() {
   document.getElementById("btnCam").classList.toggle("active", state.camOpen);
 }
 
-function drawDoorway(x, y, w, h, animProgress, lightOn, enemyLabel, enemyColor, isLeft) {
-  // Recessed concrete doorframe
+function drawDoorway(x, y, w, h, animProgress, lightOn, enemyName, enemyColor, isLeft) {
   ctx.fillStyle = "#1f2026";
   ctx.fillRect(x - 14, y - 14, w + 28, h + 14);
   ctx.strokeStyle = "#3f3f46";
   ctx.lineWidth = 3;
   ctx.strokeRect(x - 14, y - 14, w + 28, h + 14);
 
-  // Hallway interior
   if (lightOn) {
     const grad = ctx.createLinearGradient(x, y, x + w, y + h);
     grad.addColorStop(0, "#fef9c3");
@@ -352,62 +461,55 @@ function drawDoorway(x, y, w, h, animProgress, lightOn, enemyLabel, enemyColor, 
   }
   ctx.fillRect(x, y, w, h);
 
-  // Hallway depth lines
-  ctx.strokeStyle = lightOn ? "rgba(0,0,0,0.25)" : "rgba(255,255,255,0.04)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(x + 18, y + 35, w - 36, h - 70);
-
-  // Animatronic silhouette in doorway when lit
-  if (lightOn && enemyLabel) {
-    ctx.fillStyle = "#09090b";
-    ctx.beginPath();
-    ctx.arc(x + w / 2, y + 150, 34, 0, Math.PI * 2);
-    ctx.fillRect(x + w / 2 - 42, y + 185, 84, 150);
-    ctx.fill();
-
-    // Glowing eyes
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(x + w / 2 - 16, y + 142, 8, 8);
-    ctx.fillRect(x + w / 2 + 8, y + 142, 8, 8);
-
-    ctx.fillStyle = enemyColor;
-    ctx.font = "bold 18px Courier New";
-    ctx.fillText(enemyLabel, x + 22, y + 365);
+  if (lightOn && enemyName) {
+    const sprite = AssetBank.findImage(`${enemyName.toLowerCase()}_door`) || AssetBank.findImage(enemyName.toLowerCase());
+    if (sprite) {
+      ctx.drawImage(sprite, x, y, w, h);
+    } else {
+      ctx.fillStyle = "#09090b";
+      ctx.beginPath();
+      ctx.arc(x + w / 2, y + 150, 34, 0, Math.PI * 2);
+      ctx.fillRect(x + w / 2 - 42, y + 185, 84, 150);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x + w / 2 - 16, y + 142, 8, 8);
+      ctx.fillRect(x + w / 2 + 8, y + 142, 8, 8);
+      ctx.fillStyle = enemyColor;
+      ctx.font = "bold 18px Courier New";
+      ctx.fillText(enemyName.toUpperCase(), x + 22, y + 365);
+    }
   }
 
-  // Heavy sliding steel blast door
+  const doorSprite = AssetBank.findImage("door");
   const doorH = Math.round(h * animProgress);
   if (doorH > 2) {
-    const metal = ctx.createLinearGradient(x, y, x + w, y);
-    metal.addColorStop(0, "#3f3f46");
-    metal.addColorStop(0.5, "#71717a");
-    metal.addColorStop(1, "#27272a");
-    ctx.fillStyle = metal;
-    ctx.fillRect(x, y, w, doorH);
+    if (doorSprite) {
+      ctx.drawImage(doorSprite, 0, 0, doorSprite.width, doorSprite.height, x, y, w, doorH);
+    } else {
+      const metal = ctx.createLinearGradient(x, y, x + w, y);
+      metal.addColorStop(0, "#3f3f46");
+      metal.addColorStop(0.5, "#71717a");
+      metal.addColorStop(1, "#27272a");
+      ctx.fillStyle = metal;
+      ctx.fillRect(x, y, w, doorH);
 
-    // Horizontal armor ribs & rivets
-    ctx.fillStyle = "#18181b";
-    for (let ry = y + 48; ry < y + doorH - 24; ry += 64) {
-      ctx.fillRect(x + 6, ry, w - 12, 8);
-      ctx.fillStyle = "#a1a1aa";
-      ctx.fillRect(x + 12, ry - 6, 4, 4);
-      ctx.fillRect(x + w - 16, ry - 6, 4, 4);
       ctx.fillStyle = "#18181b";
-    }
+      for (let ry = y + 48; ry < y + doorH - 24; ry += 64) {
+        ctx.fillRect(x + 6, ry, w - 12, 8);
+      }
 
-    // Yellow/black hazard stripe along bottom edge
-    if (doorH >= 18) {
-      const stripeY = y + doorH - 18;
-      ctx.fillStyle = "#eab308";
-      ctx.fillRect(x, stripeY, w, 18);
-      ctx.fillStyle = "#09090b";
-      for (let sx = x; sx < x + w; sx += 24) {
-        ctx.fillRect(sx, stripeY, 12, 18);
+      if (doorH >= 18) {
+        const stripeY = y + doorH - 18;
+        ctx.fillStyle = "#eab308";
+        ctx.fillRect(x, stripeY, w, 18);
+        ctx.fillStyle = "#09090b";
+        for (let sx = x; sx < x + w; sx += 24) {
+          ctx.fillRect(sx, stripeY, 12, 18);
+        }
       }
     }
   }
 
-  // Wall control panel (Door & Light buttons next to doorway)
   const panelX = isLeft ? x + w + 26 : x - 56;
   const panelY = y + 150;
   ctx.fillStyle = "#27272a";
@@ -415,10 +517,8 @@ function drawDoorway(x, y, w, h, animProgress, lightOn, enemyLabel, enemyColor, 
   ctx.strokeStyle = "#52525b";
   ctx.strokeRect(panelX, panelY, 30, 86);
 
-  // Door indicator button
   ctx.fillStyle = animProgress > 0.5 ? "#ef4444" : "#7f1d1d";
   ctx.fillRect(panelX + 6, panelY + 10, 18, 26);
-  // Light indicator button
   ctx.fillStyle = lightOn ? "#fef08a" : "#713f12";
   ctx.fillRect(panelX + 6, panelY + 48, 18, 26);
 }
@@ -427,28 +527,33 @@ function drawOfficeWorld() {
   ctx.save();
   ctx.translate(-Math.round(state.panX), 0);
 
-  // Back wall gradient
-  const wallGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  wallGrad.addColorStop(0, "#141419");
-  wallGrad.addColorStop(0.75, "#1c1c24");
-  wallGrad.addColorStop(1, "#0b0b0e");
-  ctx.fillStyle = wallGrad;
-  ctx.fillRect(0, 0, WORLD_WIDTH, canvas.height);
+  const officeBg = AssetBank.findImage("office");
+  if (officeBg) {
+    ctx.drawImage(officeBg, 0, 0, WORLD_WIDTH, canvas.height);
+  } else {
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    wallGrad.addColorStop(0, "#141419");
+    wallGrad.addColorStop(0.75, "#1c1c24");
+    wallGrad.addColorStop(1, "#0b0b0e");
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, WORLD_WIDTH, canvas.height);
 
-  // Checkered wall trim stripe
-  for (let tx = 0; tx < WORLD_WIDTH; tx += 24) {
-    ctx.fillStyle = (tx / 24) % 2 === 0 ? "#d4d4d8" : "#18181b";
-    ctx.fillRect(tx, 250, 24, 14);
-    ctx.fillStyle = (tx / 24) % 2 === 0 ? "#18181b" : "#d4d4d8";
-    ctx.fillRect(tx, 264, 24, 14);
+    for (let tx = 0; tx < WORLD_WIDTH; tx += 24) {
+      ctx.fillStyle = (tx / 24) % 2 === 0 ? "#d4d4d8" : "#18181b";
+      ctx.fillRect(tx, 250, 24, 14);
+      ctx.fillStyle = (tx / 24) % 2 === 0 ? "#18181b" : "#d4d4d8";
+      ctx.fillRect(tx, 264, 24, 14);
+    }
+
+    ctx.fillStyle = "#27272a";
+    ctx.fillRect(460, 340, 520, 200);
   }
 
-  // Left and Right blast doors in world space
   drawDoorway(
     75, 70, 150, 390,
     state.leftDoorAnim,
     state.leftLight && !state.leftDoor,
-    state.pos.bonnie === "LEFT_DOOR" ? "BONNIE!" : null,
+    state.pos.bonnie === "LEFT_DOOR" ? "bonnie" : null,
     "#c084fc",
     true
   );
@@ -457,45 +562,17 @@ function drawOfficeWorld() {
     WORLD_WIDTH - 225, 70, 150, 390,
     state.rightDoorAnim,
     state.rightLight && !state.rightDoor,
-    state.pos.chica === "RIGHT_DOOR" ? "CHICA!" : null,
+    state.pos.chica === "RIGHT_DOOR" ? "chica" : null,
     "#facc15",
     false
   );
 
-  // Center security window & poster
-  ctx.fillStyle = "#09090b";
-  ctx.fillRect(540, 95, 360, 145);
-  ctx.strokeStyle = "#3f3f46";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(540, 95, 360, 145);
-
-  ctx.fillStyle = "#27272a";
-  ctx.fillRect(420, 110, 80, 115);
-  ctx.fillStyle = "#a1a1aa";
-  ctx.font = "11px Courier New";
-  ctx.fillText("CELEBRATE!", 426, 130);
-
-  // Center security desk
-  ctx.fillStyle = "#27272a";
-  ctx.fillRect(460, 340, 520, 200);
-  ctx.fillStyle = "#18181b";
-  ctx.fillRect(460, 340, 520, 16);
-
-  // Desk monitors & spinning fan
-  ctx.fillStyle = "#09090b";
-  ctx.fillRect(510, 275, 95, 65);
-  ctx.fillStyle = "#16a34a";
-  ctx.fillRect(518, 283, 79, 45);
-
-  // Desk fan
   const fanX = 720, fanY = 302;
   ctx.strokeStyle = "#52525b";
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.arc(fanX, fanY, 26, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = "#71717a";
-  ctx.fillRect(fanX - 4, fanY + 24, 8, 16);
   for (let i = 0; i < 3; i++) {
     const a = state.fanAngle + (i * Math.PI * 2) / 3;
     ctx.beginPath();
@@ -505,11 +582,28 @@ function drawOfficeWorld() {
   }
 
   ctx.restore();
+}
 
-  // Subtle screen-edge pan zone indicators
-  ctx.fillStyle = "rgba(255,255,255,0.03)";
-  ctx.fillRect(0, 0, 60, canvas.height);
-  ctx.fillRect(canvas.width - 60, 0, 60, canvas.height);
+function drawJumpscare() {
+  const who = state.jumpscare.toLowerCase();
+  const frames = AssetBank.findSequence(`jumpscare_${who}`);
+  if (frames.length > 0) {
+    const idx = Math.floor(state.jumpscareTimer * 24) % frames.length;
+    ctx.drawImage(frames[idx], 0, 0, canvas.width, canvas.height);
+    return;
+  }
+
+  const single = AssetBank.findImage(`jumpscare_${who}`) || AssetBank.findImage(who);
+  if (single) {
+    const shakeX = Math.sin(state.jumpscareTimer * 65) * 14;
+    const shakeY = Math.cos(state.jumpscareTimer * 55) * 10;
+    ctx.drawImage(single, shakeX, shakeY, canvas.width, canvas.height);
+    return;
+  }
+
+  ctx.fillStyle = "#dc2626";
+  ctx.font = "bold 56px Courier New";
+  ctx.fillText(`JUMPSCARE: ${state.jumpscare}`, 180, 270);
 }
 
 function render() {
@@ -517,9 +611,7 @@ function render() {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   if (state.jumpscare) {
-    ctx.fillStyle = "#dc2626";
-    ctx.font = "bold 56px Courier New";
-    ctx.fillText(`JUMPSCARE: ${state.jumpscare}`, 180, 270);
+    drawJumpscare();
     return;
   }
 
@@ -531,11 +623,15 @@ function render() {
   }
 
   if (state.camOpen) {
-    ctx.fillStyle = "#18181b";
-    ctx.fillRect(60, 50, 840, 440);
-    ctx.strokeStyle = "#52525b";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(60, 50, 840, 440);
+    const camImg = AssetBank.findImage(`cam_${state.currentCam.toLowerCase()}`) || AssetBank.findImage(state.currentCam.toLowerCase());
+    if (camImg) {
+      ctx.drawImage(camImg, 0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = "#18181b";
+      ctx.fillRect(60, 50, 840, 440);
+      ctx.strokeStyle = "#52525b";
+      ctx.strokeRect(60, 50, 840, 440);
+    }
 
     ctx.fillStyle = "#22c55e";
     ctx.font = "22px Courier New";
@@ -552,7 +648,6 @@ function render() {
     drawOfficeWorld();
   }
 
-  // HUD
   const hour = Math.floor(state.timeSec / 60);
   const hourLabel = hour === 0 ? "12 AM" : `${hour} AM`;
   ctx.fillStyle = "#f4f4f5";
@@ -561,6 +656,9 @@ function render() {
   ctx.fillText(`Power: ${Math.ceil(state.power)}%`, 20, 520);
 }
 
+AssetBank.init((loaded, total) => {
+  document.getElementById("assetStatus").textContent = `Assets: ${loaded}/${total}`;
+});
 loadSave();
 requestAnimationFrame(loop);
 </script>
